@@ -6,7 +6,7 @@ services:
       POSTGRES_USER: tasktest
       POSTGRES_PASSWORD: test_only_password
     ports:
-      - "5433:5432"
+      - "${TEST_DB_PORT:-5433}:5432"
     volumes:
       - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
@@ -23,8 +23,8 @@ services:
       RABBITMQ_DEFAULT_USER: tasktestmq
       RABBITMQ_DEFAULT_PASS: test_only_mq_password
     ports:
-      - "5673:5672"
-      - "15673:15672"
+      - "${TEST_MQ_PORT:-5673}:5672"
+      - "${TEST_MQ_MANAGEMENT_PORT:-15673}:15672"
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
@@ -56,7 +56,7 @@ services:
       MQ_DLQ: task_events_dlq
       OUTBOX_RELAY_INTERVAL_SECONDS: 2.0
     ports:
-      - "3001:3001"
+      - "${TEST_API_PORT:-3001}:3001"
     depends_on:
       test_database:
         condition: service_healthy
