@@ -1,0 +1,1 @@
+"""Worker RabbitMQ messaging package."""

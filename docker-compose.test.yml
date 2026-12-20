@@ -1,0 +1,122 @@
+services:
+  test_database:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: task_db_test
+      POSTGRES_USER: tasktest
+      POSTGRES_PASSWORD: test_only_password
+    ports:
+      - "5433:5432"
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tasktest -d task_db_test"]
+      interval: 3s
+      timeout: 5s
+      retries: 15
+    networks:
+      - test_network
+
+  test_message_queue:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: tasktestmq
+      RABBITMQ_DEFAULT_PASS: test_only_mq_password
+    ports:
+      - "5673:5672"
+      - "15673:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    networks:
+      - test_network
+
+  test_api:
+    build:
+      context: .
+      dockerfile: api-service/Dockerfile
+    environment:
+      APP_ENV: testing
+      LOG_LEVEL: INFO
+      API_PORT: 3001
+      DB_HOST: test_database
+      DB_PORT: 5432
+      DB_USER: tasktest
+      DB_PASSWORD: test_only_password
+      DB_NAME: task_db_test
+      MQ_HOST: test_message_queue
+      MQ_PORT: 5672
+      MQ_USER: tasktestmq
+      MQ_PASSWORD: test_only_mq_password
+      MQ_EXCHANGE: task_events_exchange
+      MQ_QUEUE: task_events_queue
+      MQ_DLX: task_events_dlx
+      MQ_DLQ: task_events_dlq
+      OUTBOX_RELAY_INTERVAL_SECONDS: 2.0
+    ports:
+      - "3001:3001"
+    depends_on:
+      test_database:
+        condition: service_healthy
+      test_message_queue:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request, sys; r=urllib.request.urlopen('http://127.0.0.1:3001/health', timeout=4); sys.exit(0 if r.status==200 else 1)",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - test_network
+
+  test_worker:
+    build:
+      context: .
+      dockerfile: worker-service/Dockerfile
+    environment:
+      LOG_LEVEL: INFO
+      DB_HOST: test_database
+      DB_PORT: 5432
+      DB_USER: tasktest
+      DB_PASSWORD: test_only_password
+      DB_NAME: task_db_test
+      MQ_HOST: test_message_queue
+      MQ_PORT: 5672
+      MQ_USER: tasktestmq
+      MQ_PASSWORD: test_only_mq_password
+      MQ_EXCHANGE: task_events_exchange
+      MQ_QUEUE: task_events_queue
+      MQ_DLX: task_events_dlx
+      MQ_DLQ: task_events_dlq
+      WORKER_HEARTBEAT_FILE: /tmp/worker_heartbeat
+    depends_on:
+      test_database:
+        condition: service_healthy
+      test_message_queue:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os, sys, time; p='/tmp/worker_heartbeat'; sys.exit(0 if os.path.exists(p) and (time.time()-os.path.getmtime(p))<25 else 1)",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - test_network
+
+networks:
+  test_network:
+    driver: bridge

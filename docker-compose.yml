@@ -1,0 +1,155 @@
+services:
+  database:
+    image: postgres:15-alpine
+    container_name: task_mgr_database
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-task_db}
+      POSTGRES_USER: ${DB_USER:-taskadmin}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-change_me_local_dev_password}
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-taskadmin} -d ${DB_NAME:-task_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - task_network
+
+  message_queue:
+    image: rabbitmq:3.13-management-alpine
+    container_name: task_mgr_rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${MQ_USER:-taskmq}
+      RABBITMQ_DEFAULT_PASS: ${MQ_PASSWORD:-change_me_local_mq_password}
+      RABBITMQ_DEFAULT_VHOST: ${MQ_VHOST:-/}
+    ports:
+      - "${MQ_PORT:-5672}:5672"
+      - "${MQ_MANAGEMENT_PORT:-15672}:15672"
+    volumes:
+      - mq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 15s
+    networks:
+      - task_network
+
+  api:
+    build:
+      context: .
+      dockerfile: api-service/Dockerfile
+    container_name: task_mgr_api
+    restart: unless-stopped
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      API_HOST: ${API_HOST:-0.0.0.0}
+      API_PORT: ${API_PORT:-3000}
+      DB_HOST: database
+      DB_PORT: 5432
+      DB_USER: ${DB_USER:-taskadmin}
+      DB_PASSWORD: ${DB_PASSWORD:-change_me_local_dev_password}
+      DB_NAME: ${DB_NAME:-task_db}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-20}
+      MQ_HOST: message_queue
+      MQ_PORT: 5672
+      MQ_USER: ${MQ_USER:-taskmq}
+      MQ_PASSWORD: ${MQ_PASSWORD:-change_me_local_mq_password}
+      MQ_VHOST: ${MQ_VHOST:-/}
+      MQ_EXCHANGE: ${MQ_EXCHANGE:-task_events_exchange}
+      MQ_QUEUE: ${MQ_QUEUE:-task_events_queue}
+      MQ_DLX: ${MQ_DLX:-task_events_dlx}
+      MQ_DLQ: ${MQ_DLQ:-task_events_dlq}
+      MQ_HEARTBEAT: ${MQ_HEARTBEAT:-30}
+      MQ_CONNECTION_RETRIES: ${MQ_CONNECTION_RETRIES:-15}
+      MQ_RETRY_DELAY_SECONDS: ${MQ_RETRY_DELAY_SECONDS:-2.0}
+      OUTBOX_RELAY_INTERVAL_SECONDS: ${OUTBOX_RELAY_INTERVAL_SECONDS:-5.0}
+      OUTBOX_BATCH_SIZE: ${OUTBOX_BATCH_SIZE:-50}
+    ports:
+      - "${API_PORT:-3000}:${API_PORT:-3000}"
+    depends_on:
+      database:
+        condition: service_healthy
+      message_queue:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os, urllib.request, sys; port=os.getenv('API_PORT','3000'); r=urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=4); sys.exit(0 if r.status==200 else 1)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - task_network
+
+  worker:
+    build:
+      context: .
+      dockerfile: worker-service/Dockerfile
+    container_name: task_mgr_worker
+    restart: unless-stopped
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DB_HOST: database
+      DB_PORT: 5432
+      DB_USER: ${DB_USER:-taskadmin}
+      DB_PASSWORD: ${DB_PASSWORD:-change_me_local_dev_password}
+      DB_NAME: ${DB_NAME:-task_db}
+      MQ_HOST: message_queue
+      MQ_PORT: 5672
+      MQ_USER: ${MQ_USER:-taskmq}
+      MQ_PASSWORD: ${MQ_PASSWORD:-change_me_local_mq_password}
+      MQ_VHOST: ${MQ_VHOST:-/}
+      MQ_EXCHANGE: ${MQ_EXCHANGE:-task_events_exchange}
+      MQ_QUEUE: ${MQ_QUEUE:-task_events_queue}
+      MQ_DLX: ${MQ_DLX:-task_events_dlx}
+      MQ_DLQ: ${MQ_DLQ:-task_events_dlq}
+      MQ_HEARTBEAT: ${MQ_HEARTBEAT:-30}
+      MQ_CONNECTION_RETRIES: ${MQ_CONNECTION_RETRIES:-15}
+      MQ_RETRY_DELAY_SECONDS: ${MQ_RETRY_DELAY_SECONDS:-2.0}
+      WORKER_PREFETCH_COUNT: ${WORKER_PREFETCH_COUNT:-10}
+      WORKER_MAX_RETRIES: ${WORKER_MAX_RETRIES:-3}
+      WORKER_HEARTBEAT_FILE: ${WORKER_HEARTBEAT_FILE:-/tmp/worker_heartbeat}
+      WORKER_HEARTBEAT_INTERVAL_SECONDS: ${WORKER_HEARTBEAT_INTERVAL_SECONDS:-5.0}
+    depends_on:
+      database:
+        condition: service_healthy
+      message_queue:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os, sys, time; p=os.getenv('WORKER_HEARTBEAT_FILE','/tmp/worker_heartbeat'); sys.exit(0 if os.path.exists(p) and (time.time()-os.path.getmtime(p))<25 else 1)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - task_network
+
+volumes:
+  db_data:
+  mq_data:
+
+networks:
+  task_network:
+    driver: bridge
